@@ -1,0 +1,26 @@
+# Google (personal Gmail accounts, no Workspace) connector — generic OIDC.
+# Do NOT use `--preset google` (it requires a Workspace service account).
+#
+# sonrisa: OIDC — map EXACT email addresses only, never *@gmail.com: anyone
+# with a Google account can complete Google sign-in; unmapped users get no
+# roles and are refused. email_verified is enforced by default.
+kind: oidc
+version: v3
+metadata:
+  name: google
+spec:
+  display: Google
+  issuer_url: https://accounts.google.com
+  client_id: <oauth-client-id>.apps.googleusercontent.com
+  client_secret: <client-secret>
+  redirect_url: https://<proxy-host>:443/v1/webapi/oidc/callback
+  scope: [openid, email]
+  claims_to_roles:
+    - claim: email
+      value: alice@gmail.com
+      roles: [editor, auditor, access]
+    - claim: email
+      value: bob@gmail.com
+      roles: [access]
+  # google_service_account / google_service_account_uri / google_admin_email
+  # intentionally absent: no Workspace ⇒ no group lookup (plain OIDC flow).
