@@ -1,0 +1,63 @@
+# sonrisa: OIDC — fork-minimal Teleport container image
+# (docs/sonrisa/oidc-sso-plan.md Phase 0b, correction [C5]).
+#
+# Upstream Dockerfile-distroless installs from architecture-specific .deb
+# packages produced by the packaging pipeline, which this fork does not run.
+# Instead this image copies binaries out of the release tarballs produced by
+# `make -C build.assets release-amd64|arm64` (see
+# .github/workflows/sonrisa-release.yaml).
+#
+# Build context is the `dist/` artifact directory (download-artifact output),
+# expected to contain:
+#   teleport-v<VERSION>-linux-amd64-bin.tar.gz
+#   teleport-v<VERSION>-linux-arm64-bin.tar.gz
+# Root tarball layout (see root Makefile `build-archive`): a single `teleport/`
+# directory with the flat binaries teleport, tctl, tsh, tbot,
+# fdpass-teleport, teleport-update.
+#
+# NOTE: `fetch-debs` (from build.assets/charts/, used below for dumb-init) must
+# be copied into the context by the CI job before building:
+#   cp build.assets/charts/fetch-debs dist/
+
+ARG BASE_IMAGE=gcr.io/distroless/cc-debian12
+
+# Pull dumb-init and the runtime libs the teleport binary links against,
+# exactly as upstream Dockerfile-distroless does.
+FROM debian:12 AS staging
+RUN apt-get update
+COPY fetch-debs ./
+RUN ./fetch-debs dumb-init libpam0g libaudit1 libcap-ng0
+
+# Extract the binaries from the arch-specific release tarball. As in upstream,
+# build args cannot carry a ready-made filename through a multi-arch buildx
+# build (they are re-used across TARGETARCHes), so TARGETARCH is resolved
+# *inside* the build and the COPY source is assembled from it.
+FROM debian:12 AS extract
+# TARGETARCH is supplied by the `buildx` mechanics
+ARG TARGETARCH
+ARG TELEPORT_VERSION
+ENV TELEPORT_TARBALL_FILE_NAME=teleport-v${TELEPORT_VERSION}-linux-${TARGETARCH}-bin.tar.gz
+COPY $TELEPORT_TARBALL_FILE_NAME ./$TELEPORT_TARBALL_FILE_NAME
+RUN mkdir -p /opt/staging/usr/local/bin /opt/staging/etc/teleport && \
+    tar --wildcards --strip-components=1 -C /opt/staging/usr/local/bin \
+        -xzf $TELEPORT_TARBALL_FILE_NAME \
+        'teleport/teleport' \
+        'teleport/tsh' \
+        'teleport/tctl' && \
+    chmod 0755 /opt/staging/usr/local/bin/*
+
+FROM $BASE_IMAGE
+COPY --from=extract /opt/staging /
+COPY --from=staging /opt/staging/root /
+COPY --from=staging /opt/staging/status /var/lib/dpkg/status.d
+# We ship the binaries straight from the release tarball, so there is no dpkg
+# package database entry for teleport (status.d contains only the fetched
+# dumb-init/libc deps). Version metadata comes from the tarball's VERSION file
+# being absent here; keep it as an image label instead.
+ARG TELEPORT_VERSION
+LABEL io.teleport.version=$TELEPORT_VERSION
+ENV TELEPORT_TOOLS_VERSION=off
+# Attempt a graceful shutdown by default
+# See https://goteleport.com/docs/reference/signals/ for signal reference.
+STOPSIGNAL SIGQUIT
+ENTRYPOINT ["/usr/bin/dumb-init", "/usr/local/bin/teleport", "start", "-c", "/etc/teleport/teleport.yaml"]
