@@ -421,8 +421,23 @@ func (p *defaultModules) Features() Features {
 			entitlements.Desktop:            {Enabled: true, Limit: 0},
 			entitlements.JoinActiveSessions: {Enabled: true, Limit: 0},
 			entitlements.K8s:                {Enabled: true, Limit: 0},
+			// sonrisa: OIDC — this fork implements the OIDC login engine in
+			// OSS code (see docs/sonrisa/adr-001-oidc-in-fork.md), so the OIDC
+			// entitlement is on by default. Set SONRISA_OIDC=0 to disable it.
+			// The env var is read at call time (not in the sync.Once above) so
+			// tests can use t.Setenv.
+			entitlements.OIDC: {Enabled: !oidcDisabledByEnv(), Limit: 0},
 		},
 	}
+}
+
+// oidcDisabledByEnv reports whether the SONRISA_OIDC environment variable
+// disables the OIDC entitlement. Only the exact value "0" disables OIDC;
+// any other value, including an unset variable, keeps it enabled.
+//
+// sonrisa: OIDC
+func oidcDisabledByEnv() bool {
+	return os.Getenv("SONRISA_OIDC") == "0"
 }
 
 // SetFeatures sets features queried from Cloud.
