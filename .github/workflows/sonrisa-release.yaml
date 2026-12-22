@@ -260,7 +260,11 @@ jobs:
             TELEPORT_VERSION=${{ env.TELEPORT_VERSION }}
           platforms: linux/amd64,linux/arm64
           push: true
-          provenance: mode=config
+          # mode=min = minimal provenance (build config only, no secrets).
+          # NB "mode=config" is not a valid value (buildx accepts only
+          # false|error|allow|min|max; verified failing with
+          # 'invalid mode "config"' on the runner's buildx v0.39).
+          provenance: mode=min
           sbom: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
