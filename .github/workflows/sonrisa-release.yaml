@@ -1,0 +1,338 @@
+# sonrisa: OIDC — Sonrisa fork release pipeline (docs/sonrisa/oidc-sso-plan.md Phase 0b, [C5]).
+#
+# NOTE: all upstream gravitational workflows stay disabled in this fork; only
+# sonrisa-* workflows run here.
+#
+# Triggers are based on the repo's default branch name, currently `master`
+# (both the personal origin and the sonrisa-cps mirror use `master`).
+#
+# Matrix:
+#   PR -> master          : test + web-unit only
+#   push -> master        : + binaries + image (ghcr edge + sha tags)
+#   tag v*-sonrisa.*      : + signed/scanned image + GitHub Release with tarballs
+
+name: Sonrisa Release
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+    tags:
+      - "v*-sonrisa.*"
+
+permissions:
+  contents: write # GitHub Release (release job)
+  packages: write # push image to ghcr.io/sonrisa-cps/teleport
+  id-token: write # keyless cosign signing (sigstore OIDC)
+
+env:
+  IMAGE_NAME: ghcr.io/sonrisa-cps/teleport
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Go unit tests. Run the FULL packages unfiltered ([C5]): a -run filter
+  # misses exactly the tests this fork breaks (default-features entitlements
+  # tests in lib/modules, web-config entitlement tests in lib/web). The only
+  # exception is the -skip allowlist below for tests broken on the fork base.
+  # ---------------------------------------------------------------------------
+  test:
+    name: Go tests (auth / web / modules)
+    runs-on: ubuntu-24.04
+    # Go 1.26 + very large packages (lib/auth, lib/web); generous timeouts.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          # setup-go dependency caching is default-on; fine for us.
+
+      - name: Run tests
+        # OIDC engine (lib/auth), proxy routes (lib/web), feature switch (lib/modules).
+        #
+        # -skip allowlist: these 8 lib/auth tests fail deterministically on the
+        # pristine fork base commit 1283425b60 itself (verified: identical
+        # failure lists with and without this branch's changes). They are an
+        # upstream fork-sync issue (keepalive/presence, e.g. `unknown keep
+        # alive type "KUBERNETES"`), unrelated to OIDC. Remove entries once
+        # the underlying breakage is fixed.
+        run: >
+          go test -timeout 30m
+          -skip 'TestEventsNodePresence|TestAppServerCRUD|TestApplicationServerHeartbeatLowercase|TestKubeKeepAliveServer|TestRoleNodeLeastPrivilege|TestRoleAppLeastPrivilege|TestRoleKubeLeastPrivilege|TestRoleDatabaseLeastPrivilege'
+          ./lib/auth/... ./lib/web/... ./lib/modules/...
+
+  # ---------------------------------------------------------------------------
+  # Web UI unit tests. The repo's root package.json declares engines.node
+  # "^24" and packageManager pnpm@11, so instead of installing Node 22 (which
+  # would violate engines) we reuse the upstream UI test environment: the
+  # teleport-buildbox container, which pins the right Node. The real unit
+  # test script is the root "test" script (`node web/scripts/run-tests.mjs`,
+  # which fans out to jest + vitest across web/packages).
+  # ---------------------------------------------------------------------------
+  web-unit:
+    name: Web UI unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      # Node/WASM toolchain pinned to what engines.node (^24) requires.
+      # (If ever running without the container: setup-node with node-version
+      # taken from package.json "engines.node", plus corepack enable.)
+      image: ghcr.io/gravitational/teleport-buildbox:teleport19
+      options: --init
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache pnpm store
+        uses: actions/cache@v5
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+
+      - name: Install JS dependencies
+        # pnpm version comes from the packageManager field via corepack.
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Build WASM
+        run: pnpm build-wasm
+
+      - name: Run tests
+        # Root "test" script = jest (*.test.*) + vitest (*.vitest.*).
+        run: pnpm test
+
+  # ---------------------------------------------------------------------------
+  # Release binaries, built inside the centos7 buildbox for glibc
+  # compatibility. `make -C build.assets release-amd64|arm64` shells into
+  # teleport-buildbox-centos7 + buildbox-node (webassets) images and enforces
+  # REQUIRE_HOST_ARCH, so we must run on native arch runners ([C5]).
+  # ---------------------------------------------------------------------------
+  binaries:
+    name: Binaries (${{ matrix.arch }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: false
+          sparse: false
+
+      # Teleport builds are huge; reclaim the runner space we don't need.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/share/boost /opt/ghc /opt/hostedtoolcache || true
+          sudo docker system prune -af || true
+          df -h
+
+      # Warm the docker image cache with the published buildbox images so the
+      # `buildbox-centos7` / `buildbox-node` make targets find layers locally
+      # (they are docker buildx builds with --cache-from these exact tags; the
+      # image name is $(BUILDBOX_BASE_NAME){,-centos7,-node}:$(BUILDBOX_VERSION)
+      # per build.assets/images.mk, tag pinned to teleport19). If a pull fails
+      # (tag not published, network), fall through and let make build them.
+      - name: Pre-pull buildbox images
+        run: |
+          set -x
+          BUILDBOX_VERSION=teleport19
+          BASE=ghcr.io/gravitational/teleport-buildbox
+          docker pull $BASE:$BUILDBOX_VERSION-${{ matrix.arch }} || true
+          docker pull $BASE-centos7-assets:$BUILDBOX_VERSION-${{ matrix.arch }} || true
+          docker pull $BASE-centos7:$BUILDBOX_VERSION-${{ matrix.arch }} || true
+          docker pull $BASE-node:$BUILDBOX_VERSION-${{ matrix.arch }} || true
+
+      # Output lands in build/artifacts (root Makefile RELEASE_DIR), e.g.
+      # teleport-v19.0.0-prealpha.2-linux-amd64-bin.tar.gz
+      # (RELEASE = teleport-$(GITTAG)-$(OS)-$(ARCH)-bin).
+      - name: Build release (${{ matrix.arch }})
+        run: make -C build.assets release-${{ matrix.arch }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          # Main OSS bin tarball only (skips the teleport-update archive and
+          # the -centos7 duplicate copy).
+          name: teleport-release-${{ matrix.arch }}
+          path: build/artifacts/teleport-v*-linux-${{ matrix.arch }}-bin.tar.gz
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Multi-arch container image from the release tarballs ([C5]: upstream
+  # Dockerfile-distroless installs .deb files we don't produce, so
+  # Dockerfile-sonrisa copies tarball binaries instead).
+  # ---------------------------------------------------------------------------
+  image:
+    name: Container image
+    needs: binaries
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: teleport-release-*
+          path: dist
+          merge-multiple: true
+
+      # Dockerfile-sonrisa needs the upstream fetch-debs helper (for the
+      # dumb-init deb fetch stage) inside the tarball-only context, and the
+      # TELEPORT_VERSION build-arg to name the tarball + set the image label.
+      # Tarballs are named teleport-v$(VERSION)-linux-$(ARCH)-bin.tar.gz where
+      # VERSION comes from the root Makefile, not the git tag.
+      - name: Prepare image context
+        run: |
+          cp build.assets/charts/fetch-debs dist/
+          echo "TELEPORT_VERSION=$(awk -F= '/^VERSION=/{print $2}' Makefile)" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to ghcr.io
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=tag
+            type=sha,prefix=sha-
+            type=raw,value=edge,enable={{is_default_branch}}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: dist
+          file: build.assets/charts/Dockerfile-sonrisa
+          build-args:
+            TELEPORT_VERSION=${{ env.TELEPORT_VERSION }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=config
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=sonrisa-image
+          cache-to: type=gha,scope=sonrisa-image,mode=max
+
+  # ---------------------------------------------------------------------------
+  # Keyless cosign signature on the pushed digest + Trivy vuln scan.
+  # ---------------------------------------------------------------------------
+  sign-scan:
+    name: Sign and scan image
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read # pull the just-pushed image for scanning
+      id-token: write # sigstore keyless signing
+    steps:
+      - name: Login to ghcr.io
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Initialize the TUF root (once per runner)
+        uses: sigstore/actions/init@v2
+
+      - name: Sign image (keyless, OIDC identity from id-token)
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
+
+      - name: Verify signature
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          cosign verify "${IMAGE_NAME}@${DIGEST}" \
+            --certificate-identity-regexp "^https://github.com/sonrisa-cps/teleport/\.github/workflows/.+" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}@${{ needs.image.outputs.digest }}
+          format: table
+          exit-code: "1"
+          # Adjust the severity gate as needed (e.g. add HIGH once the
+          # distroless base noise is triaged).
+          severity: CRITICAL
+          ignore-unfixed: true
+
+  # ---------------------------------------------------------------------------
+  # GitHub Release on v*-sonrisa.* tags: attach the release tarballs.
+  # ---------------------------------------------------------------------------
+  release:
+    name: GitHub Release
+    needs: [binaries, sign-scan]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: teleport-release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/teleport-v*-linux-amd64-bin.tar.gz
+            dist/teleport-v*-linux-arm64-bin.tar.gz
+
+  # ---------------------------------------------------------------------------
+  # Commented-out stub (per plan): macOS tsh build. Enable when a signed macOS
+  # build is needed; requires macos-14 runners + codesigning identity secrets.
+  # ---------------------------------------------------------------------------
+  # macos-tsh:
+  #   name: tsh (macOS arm64)
+  #   if: startsWith(github.ref, 'refs/tags/v')
+  #   runs-on: macos-14
+  #   timeout-minutes: 120
+  #   steps:
+  #     - uses: actions/checkout@v6
+  #     - uses: actions/setup-go@v6
+  #       with:
+  #         go-version-file: go.mod
+  #     - name: Build darwin-arm64 release
+  #       run: make release-darwin-arm64 FIDO2=yes PIV=yes
+  #     - name: Upload artifact
+  #       uses: actions/upload-artifact@v5
+  #       with:
+  #         name: teleport-release-darwin-arm64
+  #         path: build/artifacts/teleport-v*-darwin-arm64-bin.tar.gz

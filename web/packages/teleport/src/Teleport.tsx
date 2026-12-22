@@ -44,6 +44,7 @@ import { LoginSuccess } from './Login/LoginSuccess';
 import { LoginTerminalRedirect } from './Login/LoginTerminalRedirect';
 import { Main } from './Main';
 import { SingleLogoutFailed } from './SingleLogoutFailed';
+import { SsoConfirm } from './SsoConfirm';
 import TeleportContext from './teleportContext';
 import TeleportContextProvider from './TeleportContextProvider';
 import { Welcome } from './Welcome';
@@ -172,6 +173,14 @@ export function getSharedPublicRoutes() {
       title="Working on SSO login"
       path={cfg.routes.loginClose}
       element={<LoginClose />}
+    />,
+    // sonrisa: OIDC — SSO MFA landing page (public: the popup must not be
+    // bounced through auth, which would drop the query params).
+    <Route
+      key="sso-confirm"
+      title="SSO MFA Verification"
+      path={cfg.routes.ssoConfirm}
+      element={<SsoConfirm />}
     />,
     <Route
       key="invite"

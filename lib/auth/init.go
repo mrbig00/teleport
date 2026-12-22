@@ -54,6 +54,7 @@ import (
 	"github.com/gravitational/teleport/api/types/vnet"
 	"github.com/gravitational/teleport/api/utils/clientutils"
 	"github.com/gravitational/teleport/api/utils/keys"
+	"github.com/gravitational/teleport/entitlements" // sonrisa: OIDC
 	"github.com/gravitational/teleport/lib/auth/autoupdate/autoupdatev1"
 	igcredentials "github.com/gravitational/teleport/lib/auth/integration/credentials"
 	"github.com/gravitational/teleport/lib/auth/keystore"
@@ -533,6 +534,18 @@ func Init(ctx context.Context, cfg InitConfig, opts ...ServerOption) (*Server, e
 			return trace.Wrap(initCluster(ctx, cfg, asrv))
 		}); err != nil {
 		return nil, trace.Wrap(err)
+	}
+
+	// sonrisa: OIDC -- register the open-source OIDC login engine when the
+	// OIDC entitlement is enabled. The entitlement check here is the
+	// kill-switch: without it, ServerWithRoles methods keep returning
+	// errOIDCNotImplemented and no OIDC auth requests are honored.
+	if asrv.modules.Features().GetEntitlement(entitlements.OIDC).Enabled {
+		oidcSvc, err := newOIDCLoginService(asrv)
+		if err != nil {
+			return nil, trace.Wrap(err, "initializing OIDC login service")
+		}
+		asrv.SetOIDCService(oidcSvc)
 	}
 
 	return asrv, nil

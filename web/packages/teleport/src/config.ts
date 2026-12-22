@@ -181,6 +181,9 @@ const ossRoutes = {
   kubernetes: '/web/cluster/:clusterId/kubernetes',
   headlessSso: `/web/headless/:requestId`,
   browserMfa: `/web/mfa/browser/:requestId?`,
+  // sonrisa: OIDC — landing page for SSO MFA in the browser (popup),
+  // redirected to by the proxy with ?response=<json>&channel_id=<uuid>.
+  ssoConfirm: '/web/sso_confirm',
   integrations: '/web/integrations',
   integrationOverview: '/web/integrations/overview/:type/:name',
   integrationOverviewSettings:

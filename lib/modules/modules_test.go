@@ -46,6 +46,63 @@ func TestOSSModules(t *testing.T) {
 	require.Equal(t, modules.BuildOSS, modules.GetModules().BuildType())
 }
 
+// TestDefaultFeaturesOIDCEntitlement verifies the sonrisa: OIDC entitlement
+// switch in defaultModules.Features(): OIDC is enabled by default and only
+// SONRISA_OIDC=0 disables it, and toggling it never affects the other
+// default entitlements.
+func TestDefaultFeaturesOIDCEntitlement(t *testing.T) {
+	// defaultModules.Features() reads SONRISA_OIDC at call time, so
+	// t.Setenv is effective per subtest.
+	t.Run("enabled by default", func(t *testing.T) {
+		t.Setenv("SONRISA_OIDC", "")
+		os.Unsetenv("SONRISA_OIDC")
+
+		features := modules.GetModules().Features()
+		require.True(t, features.GetEntitlement(entitlements.OIDC).Enabled)
+	})
+
+	t.Run("SONRISA_OIDC=0 disables OIDC", func(t *testing.T) {
+		t.Setenv("SONRISA_OIDC", "0")
+
+		features := modules.GetModules().Features()
+		require.False(t, features.GetEntitlement(entitlements.OIDC).Enabled)
+	})
+
+	t.Run("any other value keeps OIDC enabled", func(t *testing.T) {
+		for _, v := range []string{"1", "true", "false", "00", " ", "off"} {
+			t.Run(v, func(t *testing.T) {
+				t.Setenv("SONRISA_OIDC", v)
+
+				features := modules.GetModules().Features()
+				require.True(t, features.GetEntitlement(entitlements.OIDC).Enabled)
+			})
+		}
+	})
+
+	t.Run("other entitlements unaffected by the switch", func(t *testing.T) {
+		enabled := map[entitlements.EntitlementKind]struct{}{
+			entitlements.App:                {},
+			entitlements.DB:                 {},
+			entitlements.Desktop:            {},
+			entitlements.JoinActiveSessions: {},
+			entitlements.K8s:                {},
+		}
+
+		for _, oidcEnv := range []string{"", "0"} {
+			t.Setenv("SONRISA_OIDC", oidcEnv)
+			if oidcEnv == "" {
+				os.Unsetenv("SONRISA_OIDC")
+			}
+
+			features := modules.GetModules().Features()
+			for ent := range enabled {
+				require.Truef(t, features.GetEntitlement(ent).Enabled,
+					"entitlement %q must stay enabled regardless of SONRISA_OIDC=%q", ent, oidcEnv)
+			}
+		}
+	})
+}
+
 func TestValidateAuthPreferenceOnCloud(t *testing.T) {
 	ctx := context.Background()
 	testServer, err := authtest.NewAuthServer(authtest.AuthServerConfig{
