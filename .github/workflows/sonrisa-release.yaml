@@ -166,11 +166,20 @@ jobs:
       # run) still execute against the pre-pulled images. -o is passed on the
       # same make command line because GNU make does NOT propagate -o through
       # $(MAKE) sub-invocations (verified: MAKEFLAGS does not carry it).
+      # GOCACHE must be a real host path: the build.assets Makefile appends
+      # `-v $(GOCACHE):/go/cache` whenever CI=true, and its "empty" fallback
+      # is defeated by GitHub runners exporting an empty-string GOCACHE
+      # (environment variables outrank Makefile assignments), which produced
+      # `docker run -v :/go/cache` -> "invalid spec" exit 125. Upstream's own
+      # workflows (os-compatibility-test.yaml) set GOCACHE the same way.
       - name: Build release (${{ matrix.arch }})
-        run: >
-          make -C build.assets release-centos7
-          -o buildbox-centos7 -o buildbox-node
-          ARCH=${{ matrix.arch }} FIDO2=yes PIV=yes
+        env:
+          GOCACHE: ${{ runner.temp }}/gocache
+        run: |
+          mkdir -p "$GOCACHE"
+          make -C build.assets release-centos7 \
+            -o buildbox-centos7 -o buildbox-node \
+            ARCH=${{ matrix.arch }} FIDO2=yes PIV=yes
 
       - name: Upload artifact
         uses: actions/upload-artifact@v5
