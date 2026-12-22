@@ -3,23 +3,21 @@
 # NOTE: all upstream gravitational workflows stay disabled in this fork; only
 # sonrisa-* workflows run here.
 #
-# Triggers are based on the repo's default branch name, currently `main`.
-# The fork pushes to a remote named `upstream` (sonrisa-cps org) and `origin`
-# (personal); if the fork's default branch is ever renamed to sonrisa/main,
-# update the `branches:` lists below accordingly.
+# Triggers are based on the repo's default branch name, currently `master`
+# (both the personal origin and the sonrisa-cps mirror use `master`).
 #
 # Matrix:
-#   PR -> main            : test + web-unit only
-#   push -> main          : + binaries + image (ghcr edge + sha tags)
+#   PR -> master          : test + web-unit only
+#   push -> master        : + binaries + image (ghcr edge + sha tags)
 #   tag v*-sonrisa.*      : + signed/scanned image + GitHub Release with tarballs
 
 name: Sonrisa Release
 
 on:
   pull_request:
-    branches: [main]
+    branches: [master]
   push:
-    branches: [main]
+    branches: [master]
     tags:
       - "v*-sonrisa.*"
 
