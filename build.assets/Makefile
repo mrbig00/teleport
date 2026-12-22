@@ -685,7 +685,16 @@ release-fips: buildbox-centos7 webassets
 release-centos7: buildbox-centos7 webassets
 	$(call LOG_GROUP_START)
 	$(REQUIRE_HOST_ARCH)
-	docker run $(DOCKERFLAGS) -i $(NOROOT) $(BUILDBOX_CENTOS7) \
+	# sonrisa: OIDC — pin the Go toolchain to the version this repo's go.mod
+	# requires. The published buildbox-centos7:teleport19 image carries a
+	# *newer* /opt/go than our lagging fork base pins (image drifted to
+	# go1.27.5 while our go.mod says 1.26.7); GOTOOLCHAIN=auto never
+	# downgrades, and go1.27's stricter cgo linker-flag allowlist rejects
+	# `-l:librdp_client.a` (see go.dev/s/invalidflag), breaking the RDP
+	# client link. Forcing GOTOOLCHAIN makes go fetch and use the pinned
+	# toolchain (cached in GOMODCACHE, already mounted at /tmp). Upstream
+	# never hits this because image-Go always equals repo-pinned-Go there.
+	docker run $(DOCKERFLAGS) -i $(NOROOT) -e GOTOOLCHAIN=$(GOLANG_VERSION) $(BUILDBOX_CENTOS7) \
 		/usr/bin/scl enable $(DEVTOOLSET) 'make release-unix-preserving-webassets -e ADDFLAGS="$(ADDFLAGS)" OS=$(OS) ARCH=$(ARCH) RUNTIME=$(GOLANG_VERSION) FIDO2=$(FIDO2) PIV=$(PIV) REPRODUCIBLE=no'
 	$(call LOG_GROUP_END)
 
