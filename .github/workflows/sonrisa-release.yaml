@@ -27,7 +27,11 @@ permissions:
   id-token: write # keyless cosign signing (sigstore OIDC)
 
 env:
-  IMAGE_NAME: ghcr.io/sonrisa-cps/teleport
+  # Derived from the running repo's owner: GITHUB_TOKEN can only push GHCR
+  # images into its own owner's namespace, and this same workflow is expected
+  # to run later on the sonrisa-cps mirror, where it resolves to
+  # ghcr.io/sonrisa-cps/teleport.
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/teleport
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -136,27 +140,37 @@ jobs:
           sudo docker system prune -af || true
           df -h
 
-      # Warm the docker image cache with the published buildbox images so the
-      # `buildbox-centos7` / `buildbox-node` make targets find layers locally
-      # (they are docker buildx builds with --cache-from these exact tags; the
-      # image name is $(BUILDBOX_BASE_NAME){,-centos7,-node}:$(BUILDBOX_VERSION)
-      # per build.assets/images.mk, tag pinned to teleport19). If a pull fails
-      # (tag not published, network), fall through and let make build them.
+      # Warm the docker image cache with the published buildbox images. We now
+      # CONSUME THESE INSTEAD OF BUILDING THEM (see "Build release" step): the
+      # Makefile's buildbox-node/buildbox-centos7 targets unconditionally
+      # rebuild from Dockerfile-node/Dockerfile-centos7, whose apt steps now
+      # 404 against the Debian bullseye archive (EOL repos moved; `make
+      # release-amd64` died with exit 100 fetching bullseye-security deb.s).
+      # The upstream-published teleport19-<arch> tags are the same images that
+      # worked before that apt rot, so pulling them is the fix. A failed pull
+      # must fail loudly here, not as a confusing docker-run error later.
       - name: Pre-pull buildbox images
         run: |
-          set -x
-          BUILDBOX_VERSION=teleport19
           BASE=ghcr.io/gravitational/teleport-buildbox
-          docker pull $BASE:$BUILDBOX_VERSION-${{ matrix.arch }} || true
-          docker pull $BASE-centos7-assets:$BUILDBOX_VERSION-${{ matrix.arch }} || true
-          docker pull $BASE-centos7:$BUILDBOX_VERSION-${{ matrix.arch }} || true
-          docker pull $BASE-node:$BUILDBOX_VERSION-${{ matrix.arch }} || true
+          docker pull $BASE-node:teleport19-${{ matrix.arch }}
+          docker pull $BASE-centos7:teleport19-${{ matrix.arch }}
 
       # Output lands in build/artifacts (root Makefile RELEASE_DIR), e.g.
       # teleport-v19.0.0-prealpha.2-linux-amd64-bin.tar.gz
       # (RELEASE = teleport-$(GITTAG)-$(OS)-$(ARCH)-bin).
+      #
+      # We invoke release-centos7 (the target release-amd64/arm64 delegate to,
+      # minus the alias indirection) with -o for the two image-build targets,
+      # which marks them "up to date": their recipes (docker buildx) are
+      # skipped while their dependent recipes (webassets, the release docker
+      # run) still execute against the pre-pulled images. -o is passed on the
+      # same make command line because GNU make does NOT propagate -o through
+      # $(MAKE) sub-invocations (verified: MAKEFLAGS does not carry it).
       - name: Build release (${{ matrix.arch }})
-        run: make -C build.assets release-${{ matrix.arch }}
+        run: >
+          make -C build.assets release-centos7
+          -o buildbox-centos7 -o buildbox-node
+          ARCH=${{ matrix.arch }} FIDO2=yes PIV=yes
 
       - name: Upload artifact
         uses: actions/upload-artifact@v5
@@ -273,7 +287,7 @@ jobs:
           DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           cosign verify "${IMAGE_NAME}@${DIGEST}" \
-            --certificate-identity-regexp "^https://github.com/sonrisa-cps/teleport/\.github/workflows/.+" \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY_OWNER}/teleport/\.github/workflows/.+" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
       - name: Trivy scan
