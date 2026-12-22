@@ -56,6 +56,11 @@ COPY --from=staging /opt/staging/status /var/lib/dpkg/status.d
 # being absent here; keep it as an image label instead.
 ARG TELEPORT_VERSION
 LABEL io.teleport.version=$TELEPORT_VERSION
+# sonrisa: OIDC — AGPL-3.0 Section 13 source pointer: this image conveys a
+# modified Teleport, so remote users are offered the corresponding source at
+# this public repository (tag/sha of the build is recorded as a label).
+LABEL io.sonrisa.source="https://github.com/mrbig00/teleport" \
+      io.sonrisa.source-version=$TELEPORT_VERSION
 ENV TELEPORT_TOOLS_VERSION=off
 # Attempt a graceful shutdown by default
 # See https://goteleport.com/docs/reference/signals/ for signal reference.
