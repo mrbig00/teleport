@@ -294,8 +294,9 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
 
-      - name: Initialize the TUF root (once per runner)
-        uses: sigstore/actions/init@v2
+      # No TUF-root init step: cosign v2 verify/sign is keyless via OIDC and
+      # does not use the v1 TUF root. (A previous revision referenced
+      # sigstore/actions/init, which does not exist as a GitHub repo.)
 
       - name: Sign image (keyless, OIDC identity from id-token)
         env:
@@ -312,7 +313,7 @@ jobs:
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
       - name: Trivy scan
-        uses: aquasecurity/trivy-action@0.33.1
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.IMAGE_NAME }}@${{ needs.image.outputs.digest }}
           format: table
