@@ -152,15 +152,15 @@ describe('invalid parameters', () => {
       `?response=${encodeURIComponent('{not json')}&channel_id=${CHANNEL_ID}`
     );
     expect(screen.getByText('Verification Failed')).toBeInTheDocument();
-    expect(
-      screen.getByText(/could not be parsed/i)
-    ).toBeInTheDocument();
+    expect(screen.getByText(/could not be parsed/i)).toBeInTheDocument();
     expect(MockBroadcastChannel.instances).toHaveLength(0);
   });
 
   test('response without an mfa token', () => {
     const response = JSON.stringify({ username: 'test-user' });
-    renderAt(`?response=${encodeURIComponent(response)}&channel_id=${CHANNEL_ID}`);
+    renderAt(
+      `?response=${encodeURIComponent(response)}&channel_id=${CHANNEL_ID}`
+    );
     expect(screen.getByText('Verification Failed')).toBeInTheDocument();
     expect(
       screen.getByText(/did not contain an mfa token/i)

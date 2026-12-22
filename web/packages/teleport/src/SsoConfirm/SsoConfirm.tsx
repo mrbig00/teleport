@@ -96,9 +96,7 @@ export function SsoConfirm() {
           <Warning mb={3} size={64} color="error.main" />
           <H1 mb={4}>Verification Failed</H1>
           <Alert mb={3}>{errorMessage}</Alert>
-          <P1 textAlign="center">
-            Return to the Teleport tab and try again.
-          </P1>
+          <P1 textAlign="center">Return to the Teleport tab and try again.</P1>
         </Card>
       </>
     );
