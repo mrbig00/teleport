@@ -172,9 +172,17 @@ jobs:
       # (environment variables outrank Makefile assignments), which produced
       # `docker run -v :/go/cache` -> "invalid spec" exit 125. Upstream's own
       # workflows (os-compatibility-test.yaml) set GOCACHE the same way.
+      # TELEPORT_UPDATE_DEV_BUILD=1: the teleport-update binary refuses to
+      # build without Gravitational's artifact-signing public keys (their CI
+      # secrets). A fork has neither those keys nor their auto-update CDN, and
+      # the binary's own error message offers this flag as the developer/
+      # fork path. The resulting teleport-update cannot verify signatures and
+      # refuses to run auto-updates (NewArtifactSignatureVerifiers errors on
+      # empty keys) - inert by design, and all other binaries are unaffected.
       - name: Build release (${{ matrix.arch }})
         env:
           GOCACHE: ${{ runner.temp }}/gocache
+          TELEPORT_UPDATE_DEV_BUILD: "1"
         run: |
           mkdir -p "$GOCACHE"
           make -C build.assets release-centos7 \
